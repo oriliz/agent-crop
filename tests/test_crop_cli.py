@@ -12,6 +12,32 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "core"))
 
 
+class DshBridgeEncodingTest(unittest.TestCase):
+    def test_utf8_json_with_an_ansi_code_page(self):
+        cli = os.path.join(ROOT, "core", "probe_core_cli.py")
+        marker = "中文🙂"
+        cases = (
+            ({"op": "binding_hint"}, True, "还没有绑定"),
+            ({"op": marker}, False, f"unknown op: {marker}"),
+        )
+        with tempfile.TemporaryDirectory(prefix="crop-stdio-") as data:
+            env = dict(os.environ, HOME=data, KIT_DATA_DIR=data, KIT_SHARED_HOME=data,
+                       KIT_HOST="test", PYTHONIOENCODING="cp936", PYTHONUTF8="0")
+            for payload, ok, expected in cases:
+                with self.subTest(payload=payload):
+                    result = subprocess.run(
+                        [sys.executable, cli],
+                        input=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
+                        capture_output=True, env=env, check=True, timeout=10,
+                    )
+                    decoded = json.loads(result.stdout.decode("utf-8"))
+                    self.assertEqual(decoded["ok"], ok)
+                    if ok:
+                        self.assertIn(expected, decoded["result"])
+                    else:
+                        self.assertEqual(decoded["error"], expected)
+
+
 class StatusViewTest(unittest.TestCase):
     def setUp(self):
         self.data = tempfile.mkdtemp(prefix="crop-test-")

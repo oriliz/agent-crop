@@ -196,6 +196,9 @@ def dispatch(payload: dict):
 
 
 def main() -> None:
+    # The host sends and reads UTF-8 bytes even when Python starts with a local code page.
+    sys.stdin.reconfigure(encoding="utf-8")
+    sys.stdout.reconfigure(encoding="utf-8")
     try:
         payload = json.load(sys.stdin)
         print(json.dumps({"ok": True, "result": dispatch(payload)}, ensure_ascii=False))
