@@ -8,6 +8,18 @@ Agent Crop（npm 包 `agent-crop-dsh`）的版本历史。结构参考 Keep a Ch
 > **v0.4.0 及更早：未整理。** 那段时间是边写边改，提交里混着设计草稿与试验，
 > 没有逐条回溯。要看那段历史，直接读 `git log`。
 
+## [未发布]
+
+### Fixed（修复）
+
+- 适配 DSH 0.3.0-rc.2：Cordis 4 访问未在 `inject` 中声明的服务会直接抛错，
+  `crop:protocol` 系统提示词段落与 `crop-retro` 运行时技能会静默注册失败。
+  声明 `skills` / `systemPrompt` 注入；协议段落改经 `ctx.effect` 注册，卸载时会撤回
+- 面板数据路由改用 DSH 现行的 `webServer` 准入：`auth: 'required'`（显式声明），
+  不再调用已移除的 `Connection.requestRejection`
+- `engines.dsh` 从 `>=0.2.1 <0.3.0` 收紧到 `^0.3.0-rc.2`
+- `crop_update(phase="end")` 缺 `what` 时不再吞掉 core 的校验句：`callCore` 保留 `{ok:false,error}` 原因，报错带上 `phase=end requires what`（#88）
+
 ## [0.8.4] — 2026-11-18
 
 ### Added（新增）

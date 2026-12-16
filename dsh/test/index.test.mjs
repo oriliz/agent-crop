@@ -6,21 +6,26 @@ import test from 'node:test';
 
 process.env.KIT_DASHBOARD = '0';
 
-import { apply, PROTOCOL_TEXT } from '../lib/index.js';
+import { apply, inject, PROTOCOL_TEXT } from '../lib/index.js';
 
 function fakeCtx() {
   const handlers = new Map();
   const registered = [];
   const skillDefinitions = [];
   const sections = [];
+  const disposers = [];
   return {
     handlers,
     registered,
     skillDefinitions,
     sections,
-    systemPrompt: { section(entry) { sections.push(entry); } },
+    systemPrompt: { section(entry) { sections.push(entry); return () => {}; } },
     on(event, handler) { handlers.set(event, handler); },
-    effect(fn) { fn(); },
+    effect(fn) {
+      const dispose = fn();
+      if (typeof dispose === 'function') disposers.push(dispose);
+      return dispose;
+    },
     // 宿主侧 ctx.inject 是能力接缝：测试里直接以「没有 webServer」回调，
     // dashboard 路由那段会按设计跳过，headless 行为与真实 TUI 一致。
     inject(_specs, fn) { fn({ webServer: undefined }); },
@@ -30,6 +35,7 @@ function fakeCtx() {
     skills: {
       register(definition) { skillDefinitions.push(definition); return () => {}; },
     },
+    dispose() { for (const dispose of disposers.splice(0)) dispose(); },
     logger: { warn() {} },
   };
 }
@@ -495,13 +501,12 @@ test('crop_adjust records an improvement and reads the ledger', async (t) => {
 });
 
 
-function fakeWebCtx(rejection) {
+function fakeWebCtx() {
   const routes = [];
   const ctx = fakeCtx();
   ctx.routes = routes;
   ctx.inject = (_specs, fn) => fn({
     webServer: { register(route) { routes.push(route); return () => {}; } },
-    connection: { requestRejection: () => rejection },
   });
   return ctx;
 }
@@ -519,29 +524,53 @@ function fakeResponse() {
   return res;
 }
 
-test('dashboard routes ask Connection before serving any data', async (t) => {
+test('dashboard routes let DSH WebServer enforce required auth', async (t) => {
   const directory = await mkdtemp(join(tmpdir(), 'probe-dsh-gate-'));
   t.after(() => rm(directory, { recursive: true, force: true }));
   process.env.KIT_DATA_DIR = directory;
 
-  const denied = fakeWebCtx(403);
-  apply(denied, { python: 'python3' });
-  const deniedRoute = denied.routes.find((item) => item.path === '/api/agent-crop/global');
-  assert.ok(deniedRoute, 'route registers once a web server is present');
-  const blocked = fakeResponse();
-  deniedRoute.handler({ url: '/api/agent-crop/global?days=7', headers: {} }, blocked);
-  assert.equal(blocked.statusCode, 403, 'rejection status is passed through');
-  assert.equal(blocked.ended, true);
-  assert.equal(blocked.body, '', 'nothing is read or leaked before the gate');
-  assert.equal(blocked.headers['content-type'], undefined, 'rejected before the data path');
-
-  const allowed = fakeWebCtx(undefined);
-  apply(allowed, { python: 'python3' });
-  const openRoute = allowed.routes.find((item) => item.path === '/api/agent-crop/global');
+  const ctx = fakeWebCtx();
+  apply(ctx, { python: 'python3' });
+  assert.equal(ctx.routes.length, 9, 'every dashboard route is registered');
+  for (const route of ctx.routes) {
+    assert.equal(route.auth, 'required', `${route.path} must declare required authentication`);
+  }
+  const route = ctx.routes.find((item) => item.path === '/api/agent-crop/global');
+  assert.ok(route, 'route registers once a web server is present');
   const served = fakeResponse();
-  openRoute.handler({ url: '/api/agent-crop/global?days=7', headers: {} }, served);
-  assert.equal(served.statusCode, 200, 'a trusted request still gets data');
+  route.handler({ url: '/api/agent-crop/global?days=7', headers: {} }, served);
+  assert.equal(served.statusCode, 200, 'an admitted request still gets data');
   assert.match(served.headers['content-type'], /application\/json/);
+});
+
+test('inject declares every service apply reads (Cordis 4 rejects uninjected access)', () => {
+  for (const service of ['tools', 'skills', 'systemPrompt']) {
+    assert.ok(inject.includes(service), `inject must name ${service}`);
+  }
+});
+
+test('protocol section and runtime skill are registered through disposers', () => {
+  let sectionDisposed = false;
+  let skillDisposed = false;
+  const sections = [];
+  const skills = [];
+  const ctx = fakeCtx();
+  ctx.systemPrompt = {
+    section(section) {
+      sections.push(section);
+      return () => { sectionDisposed = true; };
+    },
+  };
+  ctx.skills = {
+    register(skill) { skills.push(skill); return () => { skillDisposed = true; }; },
+  };
+  apply(ctx, { python: 'python3' });
+  assert.deepEqual(sections.map((section) => section.name), ['crop:protocol']);
+  assert.ok(sections[0].retirement, 'a disposed section retires with a nonempty notice');
+  assert.equal(skills[0].name, 'crop-retro');
+  ctx.dispose();
+  assert.equal(sectionDisposed, true, 'unload retires the protocol section');
+  assert.equal(skillDisposed, true, 'unload removes the runtime skill');
 });
 
 test('protocol section falls back to the built-in text when no template exists', async () => {
@@ -564,6 +593,24 @@ test('a wrong tool call returns a contextual error instead of a bare failure', a
     () => tool.execute({ action: 'ledger' }, { agent: { session: fakeSession() } }),
     (error) => /crop_adjust\(action="ledger"\)/.test(error.message)
       && /missing: phase, task_id, summary/.test(error.message),
+  );
+});
+
+test('crop_update surfaces the core validation sentence when end misses what (#88)', async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), 'probe-dsh-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  process.env.KIT_DATA_DIR = directory;
+
+  const ctx = fakeCtx();
+  apply(ctx, { python: 'python3' });
+  const tool = ctx.registered.find((item) => item.name === 'crop_update');
+  await assert.rejects(
+    () => tool.execute(
+      { phase: 'end', task_id: 'no-what', summary: '做完了' },
+      { agent: { session: fakeSession('s-no-what') } },
+    ),
+    (error) => /phase=end requires what/.test(error.message)
+      && !/只收 phase/.test(error.message),
   );
 });
 

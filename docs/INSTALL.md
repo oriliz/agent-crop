@@ -19,8 +19,8 @@ dsh plugin --profile <profile> add agent-crop-dsh
 npm 包 `agent-crop-dsh` 里是预构建好的 `dsh/lib/`，安装时不会执行构建脚本：
 
 - 不需要 pnpm 的 `allowBuilds` 放行
-- 不需要本机装 Node 构建工具链（Node 22.19+ 仍要，用来跑插件）
-- 插件声明了 `engines.dsh: ">=0.2.1 <0.3.0"`，DSH 版本不在范围内会被安装检查拒绝
+- 不需要本机装 Node 构建工具链（Node 22.19+ 仍要，用来跑插件；DSH 0.3 宿主自身要求 Node `^24.22.3 || >=26.13.1`）
+- 插件声明了 `engines.dsh: "^0.3.0-rc.2"`（兼容 0.3.x），DSH 版本不在范围内会被安装检查拒绝
 
 改源码时的安装方式（`dsh plugin add` 对本地目录建 link）：
 

@@ -14,7 +14,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 export const name = 'agent-crop-dsh';
-export const inject = ['tools'];
+export const inject = ['tools', 'skills', 'systemPrompt'];
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const CORE_CLI = join(HERE, '..', '..', 'core', 'probe_core_cli.py');
@@ -208,7 +208,14 @@ export function apply(ctx, config = {}) {
   };
 
   let lastCoreError = null;
+  const coreErrorText = () => {
+    if (!lastCoreError) return 'no output';
+    const text = [lastCoreError.reason, lastCoreError.stderr, lastCoreError.error]
+      .filter(Boolean).join(' ').trim();
+    return text.slice(0, 300) || 'no output';
+  };
   const callCore = (payload) => {
+    lastCoreError = null;
     try {
       const result = spawnSync(python, [CORE_CLI], {
         input: JSON.stringify(payload),
@@ -243,8 +250,22 @@ export function apply(ctx, config = {}) {
         return null;
       }
       const parsed = JSON.parse(result.stdout);
-      return parsed && parsed.ok ? parsed.result : null;
+      if (!parsed || !parsed.ok) {
+        // The core reports validation failures as exit-0 {ok:false,error}. Keep
+        // that sentence in lastCoreError so callers can show it instead of
+        // guessing from the generic tool message (#88).
+        lastCoreError = {
+          status: result.status,
+          error: '',
+          reason: String(parsed?.error || 'core returned ok=false'),
+          stderr: '',
+          stdout: '',
+        };
+        return null;
+      }
+      return parsed.result;
     } catch (error) {
+      lastCoreError = { status: null, error: String(error?.message ?? error), reason: '', stderr: '', stdout: '' };
       ctx.logger?.warn?.('[crop] probe core call failed: %o', error);
       return null;
     }
@@ -257,11 +278,17 @@ export function apply(ctx, config = {}) {
     const renderedProtocol = callCore({ op: 'template_render', args: { name: 'protocol', variables: {} }, context: {} });
     if (typeof renderedProtocol === 'string' && renderedProtocol.trim()) protocolText = renderedProtocol;
   } catch { /* keep built-in */ }
-  // Persistent protocol section: assembled into the system prompt on every step,
-  // removed automatically when the plugin is disposed (clean uninstall).
+  // Persistent protocol section: assembled into the system prompt on every step.
+  // DSH 0.2.2+ gives every Section a live registration; return its disposer
+  // through ctx.effect so a plugin unload/HMR reload retires it cleanly.
   try {
     if (ctx.systemPrompt && typeof ctx.systemPrompt.section === 'function') {
-      ctx.systemPrompt.section({ name: 'crop:protocol', order: 900, text: protocolText });
+      ctx.effect(() => ctx.systemPrompt.section({
+        name: 'crop:protocol',
+        order: 900,
+        text: protocolText,
+        retirement: '[crop] 工作探针已卸载，crop 协议段落已撤回。',
+      }), 'agent-crop.protocol section');
     }
   } catch (error) {
     ctx.logger?.warn?.('[crop] system prompt section failed: %o', error);
@@ -302,27 +329,11 @@ export function apply(ctx, config = {}) {
       res.writeHead(status, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
       res.end(JSON.stringify(body));
     };
-    // Routes mounted on the raw web server do not get Connection's Host/Origin
-    // checks, so ask it explicitly before touching any data: otherwise a page
-    // open in the same browser could read the ledger cross-site.
-    const connectionOf = (target) => {
-      try {
-        return target?.connection ?? Reflect.get(target ?? {}, 'connection');
-      } catch {
-        return undefined;
-      }
-    };
-    const rejected = (req, res) => {
-      const connection = connectionOf(ctxWeb);
-      if (!connection || typeof connection.requestRejection !== 'function') return false;
-      const rejection = connection.requestRejection(req);
-      if (rejection === undefined) return false;
-      res.statusCode = rejection;
-      res.end();
-      return true;
-    };
+    // DSH 0.3 WebServer owns route admission: `auth: 'required'` (explicit
+    // below, also the default) runs Connection's Host/Origin checks and
+    // requires the authenticated browser Peer. Handlers must not hand-roll it:
+    // Connection.requestRejection no longer exists.
     const settingsHandler = (req, res) => {
-      if (rejected(req, res)) return;
       if (req.method === 'POST') {
         let body = '';
         req.on('data', (chunk) => { body += chunk; });
@@ -341,7 +352,6 @@ export function apply(ctx, config = {}) {
       reply(res, 200, readSettings());
     };
     const relay = (payloadOf) => (req, res) => {
-      if (rejected(req, res)) return;
       try {
         const url = new URL(req.url ?? '/', 'http://127.0.0.1');
         reply(res, 200, readCoreData(payloadOf(url)));
@@ -352,11 +362,13 @@ export function apply(ctx, config = {}) {
     ctx.effect(() => {
       const disposers = [
         webServer.register({
+          auth: 'required',
           kind: 'exact',
           path: '/api/agent-crop/settings',
           handler: settingsHandler,
         }),
         webServer.register({
+          auth: 'required',
           kind: 'exact',
           path: '/api/agent-crop/emotion',
           handler: relay((url) => ({
@@ -370,6 +382,7 @@ export function apply(ctx, config = {}) {
           })),
         }),
         webServer.register({
+          auth: 'required',
           path: '/api/agent-crop/global',
           handler: relay((url) => ({
             op: 'global',
@@ -380,20 +393,22 @@ export function apply(ctx, config = {}) {
           })),
         }),
         webServer.register({
+          auth: 'required',
           kind: 'exact',
           path: '/api/agent-crop/day',
           handler: relay((url) => ({ op: 'day', args: { date: url.searchParams.get('date') ?? '' } })),
         }),
         webServer.register({
+          auth: 'required',
           kind: 'exact',
           path: '/api/agent-crop/session',
           handler: relay((url) => ({ op: 'session', args: { sid: url.searchParams.get('sid') ?? '' } })),
         }),
         webServer.register({
+          auth: 'required',
           kind: 'exact',
           path: '/api/agent-crop/think-icon',
           handler: (req, res) => {
-            if (rejected(req, res)) return;
             try {
               const body = readFileSync(THINK_ICON);
               res.writeHead(200, { 'content-type': 'image/png', 'cache-control': 'public, max-age=86400' });
@@ -405,10 +420,10 @@ export function apply(ctx, config = {}) {
           },
         }),
         webServer.register({
+          auth: 'required',
           kind: 'exact',
           path: '/api/agent-crop/whip-icon',
           handler: (req, res) => {
-            if (rejected(req, res)) return;
             try {
               const body = readFileSync(WHIP_ICON);
               res.writeHead(200, { 'content-type': 'image/png', 'cache-control': 'public, max-age=86400' });
@@ -420,11 +435,13 @@ export function apply(ctx, config = {}) {
           },
         }),
         webServer.register({
+          auth: 'required',
           kind: 'exact',
           path: '/api/agent-crop/ledger',
           handler: relay((url) => ({ op: 'ledger', args: { days: Number(url.searchParams.get('days') ?? 180) || 180 } })),
         }),
         webServer.register({
+          auth: 'required',
           kind: 'exact',
           path: '/api/agent-crop/tool-health',
           handler: relay((url) => ({
@@ -582,12 +599,10 @@ export function apply(ctx, config = {}) {
         const missing = ['phase', 'task_id', 'summary']
           .filter((key) => !String(args?.[key] ?? '').trim());
         const detail = missing.length ? ` (missing: ${missing.join(', ')})` : '';
-        const coreNote = lastCoreError
-          ? `（core: status=${lastCoreError.status} ${lastCoreError.stderr || lastCoreError.error || 'no output'}）`
-          : '';
+        const coreNote = lastCoreError ? `（core: ${coreErrorText()}）` : '';
         throw new Error(
           `crop_update could not be recorded${detail}${coreNote}. `
-          + 'crop_update 只收 phase / task_id / summary 等工作字段；'
+          + '必填 phase / task_id / summary；phase="end" 还需要 what（一句话：这次做了什么）。'
           + '读改进台账请用 crop_adjust(action="ledger")。',
         );
       }
@@ -930,7 +945,7 @@ export function apply(ctx, config = {}) {
       const result = callCore({ op: 'work_confirm', args: { task_ids: ids } });
       if (!result) {
         throw new Error(
-          `crop_confirm failed${lastCoreError ? `（core: ${lastCoreError.stderr || lastCoreError.error || 'no output'}）` : ''}`,
+          `crop_confirm failed${lastCoreError ? `（core: ${coreErrorText()}）` : ''}`,
         );
       }
       return {
