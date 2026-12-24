@@ -29,8 +29,6 @@ window.__ModuleLoader__.load({
     const module = { exports: {} };
     const exports = module.exports;
     const React = require('react');
-    let ReactDOM = null;
-    try { ReactDOM = require('react-dom'); } catch { ReactDOM = null; }
     const h = React.createElement;
 
     const VIEW_ID = 'crop';
@@ -188,19 +186,25 @@ body[data-ds-dark-theme] .crop-card {
   border-color: var(--dsw-alias-state-business-primary, #4a5fa8);
 }
 
+/* 标题栏动作区（conversation.session.header.actions）里的一枚小胶囊：和「PTC 模式」
+   预设标签同排同高；点击反馈是按钮下方的气泡，不挤动标题栏。 */
+.crop-whip-wrap { position: relative; display: inline-flex; flex: none; }
 .crop-whip-btn {
-  margin-left: 8px; padding: 5px 12px; border-radius: 999px; cursor: pointer;
-  border: 1px solid rgba(248,113,113,.45); background: rgba(248,113,113,.12);
-  color: #fecaca; font-size: 12px;
+  display: inline-flex; align-items: center; gap: 4px; height: 22px; padding: 0 9px;
+  border-radius: 999px; cursor: pointer; white-space: nowrap; line-height: 1;
+  border: 1px solid rgba(248,113,113,.5); background: rgba(248,113,113,.12);
+  color: #f87171; font-size: 12px; transition: background .15s ease;
 }
+.crop-whip-btn:hover { background: rgba(248,113,113,.24); }
 .crop-whip-btn:active { transform: translateY(1px) scale(.97); }
-.crop-whip-float {
-  position: fixed; right: 18px; top: 50%; transform: translateY(-50%);
-  z-index: 40; display: flex; flex-direction: column; align-items: center; gap: 6px;
+.crop-whip-flash {
+  position: absolute; left: 50%; top: calc(100% + 6px); transform: translateX(-50%);
+  z-index: 50; padding: 3px 9px; border-radius: 999px; white-space: nowrap; pointer-events: none;
+  font-size: 12px; color: #fca5a5; background: rgba(24, 28, 46, .94);
+  border: 1px solid rgba(248,113,113,.45); box-shadow: 0 4px 14px rgba(0,0,0,.35);
+  animation: crop-whip-pop .9s ease-out;
 }
-.crop-whip-float .crop-whip-flash { margin-left: 0; }
-.crop-whip-flash { margin-left: 6px; font-size: 12px; color: #fca5a5; animation: crop-whip-pop .9s ease-out; }
-@keyframes crop-whip-pop { 0% { opacity: 0; transform: translateY(4px); } 30% { opacity: 1; } 100% { opacity: 0; transform: translateY(-6px); } }
+@keyframes crop-whip-pop { 0% { opacity: 0; transform: translate(-50%, 4px); } 30% { opacity: 1; transform: translate(-50%, 0); } 100% { opacity: 0; transform: translate(-50%, -6px); } }
 
 .crop-global-asof {
   margin-left: auto;
@@ -2041,9 +2045,10 @@ body[data-ds-dark-theme] .crop-page .crop-card {
         note ? h('div', { className: 'crop-config-note' }, note) : null);
     }
 
-    /* 对话页右侧中间的悬浮鞭子：用户不用切到 Crop tab 就能表达不满。
-       注册在 conversation.input.dock（宿主会注入 sessionId），视觉上 fixed。 */
-    function WhipFloating({ sessionId }) {
+    /* 标题栏里的鞭子：紧跟在「PTC 模式」预设标签右边，对话滚动时也一直在视野里，
+       用户不用切到 Crop tab 就能表达不满。
+       注册在 conversation.session.header.actions（list 槽，宿主注入 sessionId），随标题栏排版。 */
+    function WhipHeaderAction({ sessionId }) {
       const [flash, setFlash] = React.useState('');
       const meterRef = React.useRef({ count: 0, last: 0 });
       if (!sessionId) return null;
@@ -2060,18 +2065,14 @@ body[data-ds-dark-theme] .crop-page .crop-card {
         setFlash(intensity === 3 ? '啪！很生气' : (intensity === 2 ? '啪！' : '轻拍'));
         window.setTimeout(() => setFlash(''), 1200);
       };
-      const node = h('div', { className: 'crop-whip-float' },
-        flash ? h('span', { key: 'flash', className: 'crop-whip-flash' }, flash) : null,
+      return h('span', { className: 'crop-whip-wrap' },
         h('button', {
           type: 'button',
           className: 'crop-whip-btn',
           title: '对当前会话的 AI 不满：点=轻拍，连击 3 下=明显不满，连击 6 下=很生气',
           onClick: whip,
-        }, '🐋 鞭一下'));
-      // composerSeat 的 will-change: transform 会成为 fixed 的 containing block，
-      // 用 portal 挂到 body 才能真正固定在视口右侧中间。
-      if (ReactDOM && typeof document !== 'undefined') return ReactDOM.createPortal(node, document.body);
-      return node;
+        }, '🐋 鞭一下'),
+        flash ? h('span', { key: 'flash', className: 'crop-whip-flash' }, flash) : null);
     }
 
     /* Crop 自己的设置页：系统设置里的一个分区，直接读写 settings.json。 */
@@ -2208,12 +2209,13 @@ body[data-ds-dark-theme] .crop-page .crop-card {
         const style = installStyles();
         return () => { style.remove(); };
       }, 'crop: glass styles');
-      ctx.effect(() => ctx.slots.inject('conversation.input.dock', () => ctx.slots.register({
-        name: 'conversation.input.dock',
+      ctx.effect(() => ctx.slots.inject('conversation.session.header.actions', () => ctx.slots.register({
+        name: 'conversation.session.header.actions',
         id: 'crop-emotion-whip',
-        order: 30,
+        // 预设标签（agent-preset）是 -10：排在它后面、其余动作前面，紧贴「PTC 模式」。
+        order: -5,
         inject: (sessionId) => ({ sessionId }),
-      }, WhipFloating)), 'crop: emotion whip');
+      }, WhipHeaderAction)), 'crop: emotion whip');
       // 设置页里的一个分区（不占侧边栏，避免打扰用户）
       ctx.effect(() => ctx.slots.inject('settings.section', () => ctx.slots.register({
         name: 'settings.section',
