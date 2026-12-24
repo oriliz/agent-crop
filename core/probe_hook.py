@@ -60,6 +60,10 @@ def output_post_tool(text: str) -> None:
 def main() -> None:
     if core is None:
         return
+    # Claude Code sends and reads UTF-8 bytes even when Python starts with a local code page.
+    for stream in (sys.stdin, sys.stdout):
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(encoding="utf-8")
     mode = sys.argv[1] if len(sys.argv) > 1 else ""
     data = read_input()
     sid = pick(data, "session_id", "sessionId") or "unknown"

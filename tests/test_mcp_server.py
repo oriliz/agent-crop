@@ -20,6 +20,31 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SERVER = os.path.join(ROOT, "core", "probe_mcp_server.py")
 
 
+class McpServerEncodingTest(unittest.TestCase):
+    def test_utf8_jsonrpc_with_an_ansi_code_page(self):
+        marker = "中文🙂"
+        requests = (
+            {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}},
+            {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": marker, "arguments": {}}},
+            {"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "crop_health", "arguments": {"days": 1}}},
+        )
+        with tempfile.TemporaryDirectory(prefix="crop-stdio-") as data:
+            env = dict(os.environ, HOME=data, KIT_DATA_DIR=data, KIT_SHARED_HOME=data,
+                       KIT_HOST="test", PYTHONIOENCODING="cp936", PYTHONUTF8="0")
+            result = subprocess.run(
+                [sys.executable, SERVER],
+                input="".join(json.dumps(item, ensure_ascii=False) + "\n" for item in requests).encode("utf-8"),
+                capture_output=True, env=env, check=True, timeout=10,
+            )
+        replies = [json.loads(line) for line in result.stdout.decode("utf-8").splitlines() if line.strip()]
+        self.assertEqual([reply["id"] for reply in replies], [1, 2, 3])
+        # stdin: the tool name comes back byte-for-byte, not as GBK mojibake.
+        self.assertEqual(replies[1]["error"]["message"], f"unknown tool: {marker}")
+        # stdout: the static Chinese health report is UTF-8, not the local code page.
+        self.assertFalse(replies[2]["result"]["isError"])
+        self.assertIn("Crop 健康度", replies[2]["result"]["content"][0]["text"])
+
+
 class McpServerContractTest(unittest.TestCase):
     def setUp(self):
         self._tmp = tempfile.TemporaryDirectory()
@@ -32,7 +57,9 @@ class McpServerContractTest(unittest.TestCase):
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL,
-            text=True,
+            # The server pins its stdio to UTF-8 (see McpServerEncodingTest); never
+            # decode it with the test process's locale, which may be an ANSI code page.
+            encoding="utf-8",
             env=env,
         )
 

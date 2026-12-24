@@ -201,6 +201,10 @@ def call_tool(arguments: dict) -> dict:
 
 
 def main() -> None:
+    # The MCP host sends and reads UTF-8 bytes even when Python starts with a local code page.
+    for stream in (sys.stdin, sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(encoding="utf-8")
     # readline (not iteration) so a single JSON-RPC message is served as soon as
     # its newline arrives; iterating a piped stdin can block on read-ahead.
     while True:
