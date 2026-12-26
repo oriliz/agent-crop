@@ -384,6 +384,22 @@ class StatusViewTest(unittest.TestCase):
         waits = [e for e in core.load_events(sid="s1") if e.get("ev") == "user_wait"]
         self.assertEqual(waits[-1].get("work_id"), "t1")
 
+    def test_human_wait_overlapping_idle_time_is_deducted_once(self):
+        core = self.core
+        core.IDLE_MIN = 15
+        minute = 60_000
+        start = 1_800_000_000_000
+        core.append_event({"ev": "tool", "sid": "s1", "t": start + 2 * minute})
+        core.append_event({"ev": "human_wait", "sid": "s1", "t": start + 22 * minute,
+                           "started_at": start + 2 * minute, "ended_at": start + 22 * minute})
+        # Two minutes before the wait and three after it are still active.
+        self.assertEqual(core.active_minutes("s1", start, start + 25 * minute), 5.0)
+
+        # A second wait overlaps the silence but also covers one active minute.
+        core.append_event({"ev": "human_wait", "sid": "s1", "t": start + 23 * minute,
+                           "started_at": start + 21 * minute, "ended_at": start + 23 * minute})
+        self.assertEqual(core.active_minutes("s1", start, start + 25 * minute), 4.0)
+
     def test_one_block_belongs_to_last_linked_work(self):
         core = self.core
         block_start = 1700000000000

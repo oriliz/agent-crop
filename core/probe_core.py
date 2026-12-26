@@ -682,18 +682,8 @@ def _wait_span(event: dict) -> tuple[int, int] | None:
     return start, end
 
 
-def _wait_ms(sid: str, start: int, end: int) -> int:
-    """Merged wait milliseconds overlapping [start, end] for one session."""
-    spans = []
-    for event in load_events(sid=sid):
-        if event.get("ev") not in WAIT_EVENTS:
-            continue
-        span = _wait_span(event)
-        if not span:
-            continue
-        left, right = max(span[0], start), min(span[1], end)
-        if right > left:
-            spans.append((left, right))
+def _merged_ms(spans: list[tuple[int, int]]) -> int:
+    """Total duration of overlapping or adjacent intervals, counted once."""
     spans.sort()
     total, cur_left, cur_right = 0, None, None
     for left, right in spans:
@@ -712,7 +702,7 @@ def active_ms(sid: str, start: int, end: int) -> int:
     """Observed activity between start and end.
 
     Count only gaps between adjacent events (and the boundaries) that are
-    shorter than IDLE_MIN; a longer silence is the human being away, not work.
+    at most IDLE_MIN long. A longer silence is time away from work.
     Explicit wait spans are subtracted even inside a short gap.
     """
     try:
@@ -722,18 +712,25 @@ def active_ms(sid: str, start: int, end: int) -> int:
     if end <= start:
         return 0
     points = {start, end}
+    excluded = []
     for event in load_events(sid=sid):
         stamp = int(event.get("t") or 0)
         if start <= stamp <= end:
             points.add(stamp)
+        if event.get("ev") in WAIT_EVENTS:
+            span = _wait_span(event)
+            if span:
+                left, right = max(span[0], start), min(span[1], end)
+                if right > left:
+                    excluded.append((left, right))
+
+    # A long wait can also be an idle gap. Deduct their union from wall time.
     threshold = int(IDLE_MIN * 60000)
-    active = 0
     ordered = sorted(points)
     for left, right in zip(ordered, ordered[1:]):
-        if right - left <= threshold:
-            active += right - left
-    active -= _wait_ms(sid, start, end)
-    return max(0, active)
+        if right - left > threshold:
+            excluded.append((left, right))
+    return end - start - _merged_ms(excluded)
 
 
 def active_minutes(sid: str, start: int, end: int) -> float:
