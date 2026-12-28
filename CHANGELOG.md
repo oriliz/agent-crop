@@ -12,6 +12,7 @@ Agent Crop（npm 包 `agent-crop-dsh`）的版本历史。结构参考 Keep a Ch
 
 ### Fixed（修复）
 
+- 适配 DSH 0.4.0-rc.1：0.3.0-rc.2 → 0.4.0-rc.1 的升级指南未触及本插件使用的接口面（宿主半侧 `tools` / `skills` / `systemPrompt` / `webServer` 注入与 `session/event`、`agent/pre-step` 事件，client 半侧模块挂载均未变化），按官方约定把 `engines.dsh` 从 `^0.3.0-rc.2` 提到 `^0.4.0-rc.1`，以运行版本为下限
 - 适配 DSH 0.3.0-rc.2：Cordis 4 访问未在 `inject` 中声明的服务会直接抛错，
   `crop:protocol` 系统提示词段落与 `crop-retro` 运行时技能会静默注册失败。
   声明 `skills` / `systemPrompt` 注入；协议段落改经 `ctx.effect` 注册，卸载时会撤回
