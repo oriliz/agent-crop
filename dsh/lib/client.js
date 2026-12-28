@@ -29,9 +29,8 @@ window.__ModuleLoader__.load({
     const module = { exports: {} };
     const exports = module.exports;
     const React = require('react');
-    let ReactDOM = null;
-    try { ReactDOM = require('react-dom'); } catch { ReactDOM = null; }
     const h = React.createElement;
+    const createPortal = require('react-dom').createPortal;
 
     const VIEW_ID = 'crop';
     const PANEL_ID = 'crop-global';
@@ -188,19 +187,26 @@ body[data-ds-dark-theme] .crop-card {
   border-color: var(--dsw-alias-state-business-primary, #4a5fa8);
 }
 
+/* 鞭一下胶囊：portal 寄植进会话标签行（data-conversation-tabs 的父级 flex 行），
+   落在「更多会话视图」⋯ 按钮之后；点击反馈是按钮下方的气泡，不挤动标签行。 */
+.crop-whip-wrap { position: relative; display: inline-flex; flex: none; }
+.crop-whip-tab-host { display: inline-flex; align-items: center; margin-left: 8px; }
 .crop-whip-btn {
-  margin-left: 8px; padding: 5px 12px; border-radius: 999px; cursor: pointer;
-  border: 1px solid rgba(248,113,113,.45); background: rgba(248,113,113,.12);
-  color: #fecaca; font-size: 12px;
+  display: inline-flex; align-items: center; gap: 4px; height: 22px; padding: 0 9px;
+  border-radius: 999px; cursor: pointer; white-space: nowrap; line-height: 1;
+  border: 1px solid rgba(248,113,113,.5); background: rgba(248,113,113,.12);
+  color: #f87171; font-size: 12px; transition: background .15s ease;
 }
+.crop-whip-btn:hover { background: rgba(248,113,113,.24); }
 .crop-whip-btn:active { transform: translateY(1px) scale(.97); }
-.crop-whip-float {
-  position: fixed; right: 18px; top: 50%; transform: translateY(-50%);
-  z-index: 40; display: flex; flex-direction: column; align-items: center; gap: 6px;
+.crop-whip-flash {
+  position: absolute; left: 50%; top: calc(100% + 6px); transform: translateX(-50%);
+  z-index: 50; padding: 3px 9px; border-radius: 999px; white-space: nowrap; pointer-events: none;
+  font-size: 12px; color: #fca5a5; background: rgba(24, 28, 46, .94);
+  border: 1px solid rgba(248,113,113,.45); box-shadow: 0 4px 14px rgba(0,0,0,.35);
+  animation: crop-whip-pop .9s ease-out;
 }
-.crop-whip-float .crop-whip-flash { margin-left: 0; }
-.crop-whip-flash { margin-left: 6px; font-size: 12px; color: #fca5a5; animation: crop-whip-pop .9s ease-out; }
-@keyframes crop-whip-pop { 0% { opacity: 0; transform: translateY(4px); } 30% { opacity: 1; } 100% { opacity: 0; transform: translateY(-6px); } }
+@keyframes crop-whip-pop { 0% { opacity: 0; transform: translate(-50%, 4px); } 30% { opacity: 1; transform: translate(-50%, 0); } 100% { opacity: 0; transform: translate(-50%, -6px); } }
 
 .crop-global-asof {
   margin-left: auto;
@@ -2041,12 +2047,48 @@ body[data-ds-dark-theme] .crop-page .crop-card {
         note ? h('div', { className: 'crop-config-note' }, note) : null);
     }
 
-    /* 对话页右侧中间的悬浮鞭子：用户不用切到 Crop tab 就能表达不满。
-       注册在 conversation.input.dock（宿主会注入 sessionId），视觉上 fixed。 */
-    function WhipFloating({ sessionId }) {
+    /* 标签行右端的鞭子：宿主没给标签行留自由 slot（⋯ 是「更多会话视图」菜单按钮，
+       其后不再渲染挂载位），所以仍注册在 conversation.session.header.actions 拿
+       sessionId，渲染时用 portal 寄植进标签行 flex 容器（data-conversation-tabs
+       的父级），落在 ⋯ 之后；MutationObserver 在宿主重排后自动补挂。 */
+    function ensureWhipTabHost() {
+      const strip = document.querySelector('[data-conversation-tabs]');
+      const row = strip && strip.parentElement;
+      if (!row) return null;
+      let host = document.getElementById('crop-whip-tab-host');
+      if (!host || host.parentElement !== row) {
+        if (host && host.parentElement) host.parentElement.removeChild(host);
+        host = document.createElement('div');
+        host.id = 'crop-whip-tab-host';
+        host.className = 'crop-whip-tab-host';
+        row.appendChild(host);
+      }
+      return host;
+    }
+    function WhipHeaderAction({ sessionId }) {
       const [flash, setFlash] = React.useState('');
+      const [host, setHost] = React.useState(null);
       const meterRef = React.useRef({ count: 0, last: 0 });
-      if (!sessionId) return null;
+      React.useEffect(() => {
+        let raf = 0;
+        const sync = () => setHost((prev) => {
+          const next = ensureWhipTabHost();
+          return next === prev ? prev : next;
+        });
+        sync();
+        const observer = new MutationObserver(() => {
+          if (raf) return;
+          raf = window.requestAnimationFrame(() => { raf = 0; sync(); });
+        });
+        observer.observe(document.body, { childList: true, subtree: true });
+        return () => {
+          observer.disconnect();
+          if (raf) window.cancelAnimationFrame(raf);
+          const stale = document.getElementById('crop-whip-tab-host');
+          if (stale) stale.remove();
+        };
+      }, []);
+      if (!sessionId || !host) return null;
       const whip = () => {
         const now = Date.now();
         const meter = meterRef.current;
@@ -2060,18 +2102,14 @@ body[data-ds-dark-theme] .crop-page .crop-card {
         setFlash(intensity === 3 ? '啪！很生气' : (intensity === 2 ? '啪！' : '轻拍'));
         window.setTimeout(() => setFlash(''), 1200);
       };
-      const node = h('div', { className: 'crop-whip-float' },
-        flash ? h('span', { key: 'flash', className: 'crop-whip-flash' }, flash) : null,
+      return createPortal(h('span', { className: 'crop-whip-wrap' },
         h('button', {
           type: 'button',
           className: 'crop-whip-btn',
           title: '对当前会话的 AI 不满：点=轻拍，连击 3 下=明显不满，连击 6 下=很生气',
           onClick: whip,
-        }, '🐋 鞭一下'));
-      // composerSeat 的 will-change: transform 会成为 fixed 的 containing block，
-      // 用 portal 挂到 body 才能真正固定在视口右侧中间。
-      if (ReactDOM && typeof document !== 'undefined') return ReactDOM.createPortal(node, document.body);
-      return node;
+        }, '🐋 鞭一下'),
+        flash ? h('span', { key: 'flash', className: 'crop-whip-flash' }, flash) : null), host);
     }
 
     /* Crop 自己的设置页：系统设置里的一个分区，直接读写 settings.json。 */
@@ -2208,12 +2246,13 @@ body[data-ds-dark-theme] .crop-page .crop-card {
         const style = installStyles();
         return () => { style.remove(); };
       }, 'crop: glass styles');
-      ctx.effect(() => ctx.slots.inject('conversation.input.dock', () => ctx.slots.register({
-        name: 'conversation.input.dock',
+      ctx.effect(() => ctx.slots.inject('conversation.session.header.actions', () => ctx.slots.register({
+        name: 'conversation.session.header.actions',
         id: 'crop-emotion-whip',
-        order: 30,
+        // 只作 portal 锚点拿 sessionId；视觉位置由 ensureWhipTabHost 决定（标签行 ⋯ 之后）。
+        order: -5,
         inject: (sessionId) => ({ sessionId }),
-      }, WhipFloating)), 'crop: emotion whip');
+      }, WhipHeaderAction)), 'crop: emotion whip');
       // 设置页里的一个分区（不占侧边栏，避免打扰用户）
       ctx.effect(() => ctx.slots.inject('settings.section', () => ctx.slots.register({
         name: 'settings.section',
