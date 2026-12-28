@@ -30,6 +30,7 @@ window.__ModuleLoader__.load({
     const exports = module.exports;
     const React = require('react');
     const h = React.createElement;
+    const createPortal = require('react-dom').createPortal;
 
     const VIEW_ID = 'crop';
     const PANEL_ID = 'crop-global';
@@ -186,9 +187,10 @@ body[data-ds-dark-theme] .crop-card {
   border-color: var(--dsw-alias-state-business-primary, #4a5fa8);
 }
 
-/* 标题栏动作区（conversation.session.header.actions）里的一枚小胶囊：和「PTC 模式」
-   预设标签同排同高；点击反馈是按钮下方的气泡，不挤动标题栏。 */
+/* 鞭一下胶囊：portal 寄植进会话标签行（data-conversation-tabs 的父级 flex 行），
+   落在「更多会话视图」⋯ 按钮之后；点击反馈是按钮下方的气泡，不挤动标签行。 */
 .crop-whip-wrap { position: relative; display: inline-flex; flex: none; }
+.crop-whip-tab-host { display: inline-flex; align-items: center; margin-left: 8px; }
 .crop-whip-btn {
   display: inline-flex; align-items: center; gap: 4px; height: 22px; padding: 0 9px;
   border-radius: 999px; cursor: pointer; white-space: nowrap; line-height: 1;
@@ -2045,13 +2047,48 @@ body[data-ds-dark-theme] .crop-page .crop-card {
         note ? h('div', { className: 'crop-config-note' }, note) : null);
     }
 
-    /* 标题栏里的鞭子：紧跟在「PTC 模式」预设标签右边，对话滚动时也一直在视野里，
-       用户不用切到 Crop tab 就能表达不满。
-       注册在 conversation.session.header.actions（list 槽，宿主注入 sessionId），随标题栏排版。 */
+    /* 标签行右端的鞭子：宿主没给标签行留自由 slot（⋯ 是「更多会话视图」菜单按钮，
+       其后不再渲染挂载位），所以仍注册在 conversation.session.header.actions 拿
+       sessionId，渲染时用 portal 寄植进标签行 flex 容器（data-conversation-tabs
+       的父级），落在 ⋯ 之后；MutationObserver 在宿主重排后自动补挂。 */
+    function ensureWhipTabHost() {
+      const strip = document.querySelector('[data-conversation-tabs]');
+      const row = strip && strip.parentElement;
+      if (!row) return null;
+      let host = document.getElementById('crop-whip-tab-host');
+      if (!host || host.parentElement !== row) {
+        if (host && host.parentElement) host.parentElement.removeChild(host);
+        host = document.createElement('div');
+        host.id = 'crop-whip-tab-host';
+        host.className = 'crop-whip-tab-host';
+        row.appendChild(host);
+      }
+      return host;
+    }
     function WhipHeaderAction({ sessionId }) {
       const [flash, setFlash] = React.useState('');
+      const [host, setHost] = React.useState(null);
       const meterRef = React.useRef({ count: 0, last: 0 });
-      if (!sessionId) return null;
+      React.useEffect(() => {
+        let raf = 0;
+        const sync = () => setHost((prev) => {
+          const next = ensureWhipTabHost();
+          return next === prev ? prev : next;
+        });
+        sync();
+        const observer = new MutationObserver(() => {
+          if (raf) return;
+          raf = window.requestAnimationFrame(() => { raf = 0; sync(); });
+        });
+        observer.observe(document.body, { childList: true, subtree: true });
+        return () => {
+          observer.disconnect();
+          if (raf) window.cancelAnimationFrame(raf);
+          const stale = document.getElementById('crop-whip-tab-host');
+          if (stale) stale.remove();
+        };
+      }, []);
+      if (!sessionId || !host) return null;
       const whip = () => {
         const now = Date.now();
         const meter = meterRef.current;
@@ -2065,14 +2102,14 @@ body[data-ds-dark-theme] .crop-page .crop-card {
         setFlash(intensity === 3 ? '啪！很生气' : (intensity === 2 ? '啪！' : '轻拍'));
         window.setTimeout(() => setFlash(''), 1200);
       };
-      return h('span', { className: 'crop-whip-wrap' },
+      return createPortal(h('span', { className: 'crop-whip-wrap' },
         h('button', {
           type: 'button',
           className: 'crop-whip-btn',
           title: '对当前会话的 AI 不满：点=轻拍，连击 3 下=明显不满，连击 6 下=很生气',
           onClick: whip,
         }, '🐋 鞭一下'),
-        flash ? h('span', { key: 'flash', className: 'crop-whip-flash' }, flash) : null);
+        flash ? h('span', { key: 'flash', className: 'crop-whip-flash' }, flash) : null), host);
     }
 
     /* Crop 自己的设置页：系统设置里的一个分区，直接读写 settings.json。 */
@@ -2212,7 +2249,7 @@ body[data-ds-dark-theme] .crop-page .crop-card {
       ctx.effect(() => ctx.slots.inject('conversation.session.header.actions', () => ctx.slots.register({
         name: 'conversation.session.header.actions',
         id: 'crop-emotion-whip',
-        // 预设标签（agent-preset）是 -10：排在它后面、其余动作前面，紧贴「PTC 模式」。
+        // 只作 portal 锚点拿 sessionId；视觉位置由 ensureWhipTabHost 决定（标签行 ⋯ 之后）。
         order: -5,
         inject: (sessionId) => ({ sessionId }),
       }, WhipHeaderAction)), 'crop: emotion whip');
